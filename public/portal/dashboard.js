@@ -38,17 +38,23 @@ const map = L.map("map", { zoomControl: true, worldCopyJump: true }).setView(
   [22.5, 79],
   5,
 );
-const tiles = L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png", {
-  maxZoom: 19,
-  attribution:
-    '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors',
-}).addTo(map);
-let tileErrors = 0;
-tiles.on("tileerror", () => {
-  if (++tileErrors > 3)
-    $("map-note").textContent =
-      "Basemap tiles are unavailable. Backend point coordinates and source tables remain usable.";
-});
+// India map reference: live provider geometry. No bundled boundary coordinates.
+const tiles=L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}',{maxZoom:19,attribution:'Imagery © Esri and its data providers'});
+let indiaReferenceBounds=null,indiaReferenceLayer=null,indiaSatelliteVisible=false;
+map.createPane('indiaReference');map.getPane('indiaReference').style.zIndex='350';map.getPane('indiaReference').style.pointerEvents='none';
+function fitIndiaReference(){if(indiaReferenceBounds)map.fitBounds(indiaReferenceBounds,{paddingTopLeft:[35,65],paddingBottomRight:[35,35],maxZoom:6});}
+async function fetchIndiaReference(){
+ const service='https://livingatlas.esri.in/server/rest/services/LivingAtlas/IND_AdminBoundary/MapServer';
+ async function query(layer,where,fields){const u=new URL(service+'/'+layer+'/query');for(const [key,value]of Object.entries({where,outFields:fields,returnGeometry:'true',outSR:'4326',geometryPrecision:'6',maxAllowableOffset:'0.002',f:'geojson'}))u.searchParams.set(key,value);const r=await fetch(u);if(!r.ok)throw new Error('Boundary source unavailable');const data=await r.json();if(data.type!=='FeatureCollection'||!data.features?.length)throw new Error('Boundary source unavailable');return data;}
+ try{
+  const [country,north,metadata]=await Promise.all([query(0,'1=1','country'),query(1,"state LIKE 'Jammu%' OR state='Ladakh'",'state'),fetch(service+'?f=json').then(r=>{if(!r.ok)throw new Error('Boundary source unavailable');return r.json();})]);
+  indiaReferenceLayer=L.geoJSON(country,{pane:'indiaReference',interactive:false,style:{color:'#426e50',weight:1.7,fillColor:'#f7faf3',fillOpacity:1}}).addTo(map);indiaReferenceBounds=indiaReferenceLayer.getBounds();
+  L.geoJSON(north,{pane:'indiaReference',interactive:false,style:{color:'#6c8d64',weight:1,fill:false},onEachFeature:(feature,layer)=>{const name=feature.properties?.state;if(name)layer.bindTooltip(e(name),{permanent:true,direction:name.includes('Jammu')?'left':'right',offset:name.includes('Jammu')?[-8,7]:[8,-5],className:'india-reference-label'});}}).addTo(map);
+  const credit=metadata.copyrightText||'India administrative boundary source';map.attributionControl.addAttribution('Boundaries: '+e(credit));$('map-note').textContent='India reference boundary · '+credit;
+  if(!filters.state&&!filters.district&&!filters.q)fitIndiaReference();
+ }catch{$('map-note').textContent='India reference boundary could not load. Check access to the boundary provider; another political outline has not been substituted.';}
+}
+tiles.on('tileerror',()=>{$('map-note').textContent='Satellite imagery could not load. The India reference outline and source points remain available.';});
 const markers = L.layerGroup().addTo(map);
 let selectionMarker = null;
 const colour = (key) =>
@@ -187,6 +193,7 @@ function drawMap() {
   }
 }
 function fitMap() {
+  if(indiaReferenceBounds&&!filters.state&&!filters.district&&!filters.dataset&&!filters.q){fitIndiaReference();return;}
   const points = state.points
     .filter((f) => !state.hiddenLayers.has(f.properties.dataset_key))
     .map((f) => [f.geometry.coordinates[1], f.geometry.coordinates[0]]);
@@ -1092,3 +1099,10 @@ function locationSections(counts, datasets) {
     '<details class="coverage-note"><summary>What is missing?</summary><p>Electrical feeders and substations, field-level weather and livestock-feeder locations were not included in the supplied files. Records without coordinates remain available in tables.</p></details></div>'
   );
 }
+
+// Only map controls/styles are added; application records still use the existing API.
+const indiaMapStyle=document.createElement('style');indiaMapStyle.textContent='.india-reference-label{background:#ffffffc9;color:#3e5d42;border:0;border-radius:2px;box-shadow:none;font:10px Arial,sans-serif;padding:2px 5px;white-space:nowrap;pointer-events:none}.india-reference-label:before{display:none}#map-toolbar{min-width:0;max-width:calc(100% - 36px);flex-wrap:wrap;gap:9px}#map-toolbar button{white-space:nowrap}';document.head.append(indiaMapStyle);
+function mapControl(id,text){let button=$(id);if(!button){button=document.createElement('button');button.id=id;button.type='button';button.textContent=text;$('map-toolbar').append(button);}return button;}
+mapControl('map-india','India view').onclick=fitIndiaReference;
+mapControl('map-basemap','Satellite').onclick=()=>{indiaSatelliteVisible=!indiaSatelliteVisible;if(indiaSatelliteVisible){tiles.addTo(map);indiaReferenceLayer?.setStyle({fillOpacity:.08});$('map-basemap').textContent='Boundary map';}else{map.removeLayer(tiles);indiaReferenceLayer?.setStyle({fillOpacity:1});$('map-basemap').textContent='Satellite';}};
+fetchIndiaReference();
