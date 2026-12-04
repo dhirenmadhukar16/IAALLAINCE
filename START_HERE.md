@@ -1,7 +1,7 @@
 # Run the integrated WP1 application
 
-1. Install Node.js 22 or newer. Extract this ZIP and open PowerShell inside `IAA-WP1`, beside `package.json`.
-2. Copy your existing working `.env` into this folder. Keep both `DATABASE_URL` (pooled runtime) and `MIGRATION_DATABASE_URL` (direct owner connection). If omitted, setup prompts for the database URL and derives the direct Neon hostname. Do not paste credentials into browser files.
+1. Install Node.js 22 or newer. Extract this ZIP and open PowerShell inside `IAA-WP1-Fullstack`, beside `package.json`.
+2. Copy your existing working `.env` into this folder, or copy `.env.example` to `.env` and replace the password placeholders with your working Neon credentials. Keep both `DATABASE_URL` (pooled runtime) and `MIGRATION_DATABASE_URL` (direct owner connection). If omitted, setup prompts for the database URL and derives the direct Neon hostname. Do not paste credentials into browser files.
 3. Run:
 
 ```powershell
@@ -39,4 +39,35 @@ Troubleshooting:
 - Permission denied: setup needs a direct owner connection with access to the application schemas and PostGIS installation. It does not modify the managed `auth` schema.
 - Migration checksum mismatch: stop and retain the error; do not delete the tracker or rewrite old applied files.
 - Empty dashboard before setup: run `npm run setup` against the same database used by the server.
-- Basemap unavailable: map tiles require internet access to OpenStreetMap. Source coordinates and tables still work; the leaflet library itself is bundled locally.
+- Boundary map unavailable: the India reference geometry is fetched from the Esri India boundary service. Optional satellite imagery uses Esri World Imagery. A failed boundary or marker request does not replace database records with sample data; tables remain usable when the marker API is unavailable.
+
+## All-datasets update
+
+- The source datasets returned by the backend appear in the map legend and location information panel, including datasets with no coordinates.
+- Select **View data** to open all original columns in the paginated table. Use **Explore data**, **Location profile**, or **Data catalogue** in the main navigation.
+- All themes are expanded initially. New themes returned by the backend are included automatically.
+- Zero matching records do not hide a dataset. Open it and choose **View this dataset across all locations and periods** to clear coverage filters explicitly. National estimates remain national; they are not presented as district observations.
+- Clicking the map retains access to all categories. Only records with supplied coordinates are treated as nearby.
+- Counts, values, source fields and records come from the backend APIs; the frontend has no sample-data fallback.
+- Additional data must be imported into the backend before the portal can display it. This update does not create missing measurements or coordinates.
+
+For Windows PowerShell:
+
+```powershell
+Copy-Item .env.example .env
+notepad .env
+npm ci
+npm run setup
+npm run dev
+```
+
+If you already have a working `.env`, retain it instead of overwriting it. Use `npm run data:import` to update records in an already configured database.
+
+Validation commands:
+
+```powershell
+npm run verify
+npm run test:dataset-ui
+```
+
+The focused dataset tests use isolated API fixtures only; test fixtures are never loaded by the production frontend.

@@ -26,7 +26,8 @@
     "setup": "node --import tsx scripts/setup.ts",
     "data:import": "node --import tsx scripts/import-wp1.ts",
     "test:browser": "node --import tsx tests/browser/wp1.ts",
-    "test:ui": "node --import tsx tests/browser/dom-integration.mjs"
+    "test:ui": "node --import tsx tests/browser/dom-integration.mjs",
+    "test:dataset-ui": "node tests/targeted/all-datasets.mjs"
   },
   "dependencies": {
     "dotenv": "^17.0.0",

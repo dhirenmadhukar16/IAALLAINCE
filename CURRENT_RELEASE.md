@@ -1,3 +1,7 @@
-# Current release: WP1 full-stack 0.5
+# WP1 complete frontend and backend — all-datasets update
 
-Start with START_HERE.md. WP1 now reads the uploaded 7,052 source records through PostgreSQL-backed HTTP APIs. See docs/WP1_FULLSTACK.md and docs/DEPLOYMENT_WP1.md. Older backend module documentation remains for compatibility.
+Based on repository commit f35d5ed24e862b2dceba7b80725bbbc95aa0c464.
+
+Includes the existing Next.js API backend, PostgreSQL repositories, internal migration runner, data importer, seven source CSVs, branded portal, India reference map, and the all-datasets frontend fix. Read START_HERE.md. No working database credentials are bundled.
+
+The update retains existing APIs and uses their dataset metadata to display every imported category. No backend business records or source CSVs were changed.

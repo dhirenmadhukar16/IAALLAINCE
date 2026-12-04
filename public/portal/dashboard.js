@@ -23,6 +23,7 @@ const state = {
   floating: false,
   points: [],
   pin: null,
+  mapWarning: "",
   fit: true,
 };
 const colours = [
@@ -170,23 +171,19 @@ function drawMap() {
       openRecord(p.id);
     });
   }
-  $("map-legend").innerHTML = (state.summary?.datasets || [])
-    .filter((d) => d.mapped_records > 0)
-    .map(
-      (d) =>
-        '<label><input type="checkbox" data-layer="' +
-        e(d.key) +
-        '" ' +
-        (!state.hiddenLayers.has(d.key) ? "checked" : "") +
-        '><span class="legend-dot ' +
-        (d.theme === "Projects" ? "site-symbol" : "") +
-        '" style="background:' +
-        colour(d.key) +
-        '"></span>' +
-        e(d.title) +
-        "</label>",
-    )
-    .join("");
+  $("map-legend").innerHTML = (state.summary?.datasets || []).map((d) => {
+    const matching = state.summary.counts.find((c) => c.dataset_key === d.key);
+    const mapped = Number(matching?.mapped || 0);
+    return '<div class="dataset-layer-row"><div>' +
+      (Number(d.mapped_records) > 0
+        ? '<label><input type="checkbox" data-layer="' + e(d.key) + '" ' +
+          (!state.hiddenLayers.has(d.key) ? 'checked' : '') +
+          '><span class="legend-dot" style="background:' + colour(d.key) + '"></span>' + e(d.title) + '</label>'
+        : '<strong>' + e(d.title) + '</strong>') +
+      '<small>' + (Number(matching?.records || 0)).toLocaleString() + ' matching records · ' +
+      (mapped ? mapped.toLocaleString() + ' mapped' : Number(d.mapped_records) ? 'No mapped matches' : 'Table data · coordinates not supplied') +
+      '</small></div><button class="quiet" data-dataset="' + e(d.key) + '">View data</button></div>';
+  }).join("");
   if (state.fit) {
     fitMap();
     state.fit = false;
@@ -209,11 +206,19 @@ async function load() {
   notice.hidden = true;
   $("status").textContent = "Fetching backend records…";
   try {
-    const [summary, features, page] = await Promise.all([
+    const results = await Promise.allSettled([
       api("summary", filters),
       api("features", filters),
       api("records", { ...filters, limit: 50, offset: state.offset }),
     ]);
+    if (generation !== state.request) return;
+    if (results[0].status === "rejected") throw results[0].reason;
+    if (results[2].status === "rejected") throw results[2].reason;
+    const summary = results[0].value, page = results[2].value;
+    const features = results[1].status === "fulfilled" ? results[1].value : {features: []};
+    state.mapWarning = results[1].status === "rejected"
+      ? "Map markers are temporarily unavailable. Dataset records remain available below."
+      : features.truncated ? "The map shows the first 10,000 matching locations. Tables retain access to all matching records." : "";
     if (generation !== state.request) return;
     state.summary = summary;
     $("context-label").textContent =
@@ -244,6 +249,10 @@ async function load() {
       summary.mapped.toLocaleString() +
       " mapped";
     await render(generation);
+    if (generation === state.request && state.mapWarning) {
+      notice.hidden = false;
+      notice.textContent = state.mapWarning;
+    }
   } catch (error) {
     if (generation !== state.request) return;
     markers.clearLayers();
@@ -398,6 +407,11 @@ async function render(generation = state.request) {
       '<div class="row"><span class="muted">' +
       p.total.toLocaleString() +
       ' matching records</span><button class="quiet" data-action="choose">Filter results</button><button id="download-page" class="quiet">Download current page CSV</button></div>' +
+      datasetPicker(s.datasets) +
+      (filters.dataset && !p.total
+        ? '<p class="empty">No records match the current filters. This dataset has ' +
+          Number(s.datasets.find(d => d.key === filters.dataset)?.records || 0).toLocaleString() +
+          ' records across its source coverage.</p><button class="quiet" data-action="dataset-all-coverage">View this dataset across all locations and periods</button>' : '') +
       (filters.dataset === "irrigation-typology"
         ? '<p class="warning">' +
           e(s.datasets.find((d) => d.key === filters.dataset).note) +
@@ -640,7 +654,7 @@ async function openRecord(id) {
     showError(error);
   }
 }
-async function nearby(lat, lng, target) {
+async function nearby(lat, lng, target, generation = state.request) {
   const result = await api("nearby", { lat, lng, radius: 50 });
   const block =
     "<h2>Nearby source records · " +
@@ -669,10 +683,11 @@ async function nearby(lat, lng, target) {
         "</tbody></table></div>"
       : empty("No geocoded source records within this radius.")) +
     result.unavailable.map((x) => '<p class="muted">' + e(x) + "</p>").join("");
-  if ($(target)) $(target).innerHTML = block;
+  if (generation === state.request && $(target)) $(target).innerHTML = block;
 }
 map.on("click", async (event) => {
   try {
+    const generation = ++state.request;
     const { lat, lng } = event.latlng.wrap();
     state.pin = { lat, lng };
     $("map-coordinates").textContent =
@@ -691,8 +706,10 @@ map.on("click", async (event) => {
         "What is near this point?",
         "Select a source record below to learn more. Distances are based on supplied coordinates.",
       ) +
-      '<div class="journey"><span>1 · Location selected</span><span class="current">2 · Explore nearby</span></div><div id="point-nearby">Finding nearby records…</div>';
-    await nearby(lat, lng, "point-nearby");
+      '<div id="point-nearby">Finding nearby records…</div><h2>All available datasets</h2>' +
+      '<p class="sub">The categories below use your selected source filters, not distance from this point. Choose a state or district to filter area data. National data remains national.</p>' +
+      locationSections(state.summary?.counts || [], state.summary?.datasets || []);
+    await nearby(lat, lng, "point-nearby", generation);
   } catch (error) {
     showError(error);
   }
@@ -832,6 +849,14 @@ document.addEventListener("click", async (event) => {
       selectView(b.dataset.goto);
       return;
     }
+    if (b.dataset.action === "dataset-all-coverage") {
+      for (const key of ["state", "district", "year", "q", "crop", "season", "unit"]) filters[key] = "";
+      $("query").value = "";
+      state.offset = 0;
+      state.fit = true;
+      await load();
+      return;
+    }
     if (b.dataset.action === "choose") {
       $("filter-drawer").hidden = false;
       map.invalidateSize();
@@ -858,6 +883,9 @@ document.addEventListener("click", async (event) => {
     }
     if (b.dataset.dataset) {
       filters.dataset = b.dataset.dataset;
+      filters.year = "";
+      filters.q = "";
+      $("query").value = "";
       filters.crop = "";
       filters.season = "";
       filters.unit = "";
@@ -1037,68 +1065,59 @@ for (const button of document.querySelectorAll("#tabs [data-view]")) {
     );
 }
 
-function locationSections(counts, datasets) {
-  const groups = [
-    ["Projects", "What projects are here?", "Site register"],
-    ["Agriculture", "What is grown here?", "Crop production"],
-    [
-      "Markets",
-      "Where are markets and facilities?",
-      "FPOs, mandis & cold chains",
-    ],
-    ["Livestock", "What livestock information is available?", "Egg production"],
-    [
-      "Source review",
-      "What needs source review?",
-      "File and field mismatch",
-    ],
-  ];
-  return (
-    '<div class="location-sections">' +
-    groups
-      .map(([theme, question, caption], index) => {
-        const source = datasets.filter((d) => d.theme === theme);
-        const matches = source
-          .map((d) => ({ d, c: counts.find((c) => c.dataset_key === d.key) }))
-          .filter((x) => x.c && x.c.records > 0);
-        const count = matches.reduce((a, x) => a + x.c.records, 0);
-        return (
-          '<details class="location-section" ' +
-          (index === 0 ? "open" : "") +
-          '><summary><span class="section-number">' +
-          String(index + 1).padStart(2, "0") +
-          "</span><span><strong>" +
-          e(question) +
-          "</strong><small>" +
-          e(caption) +
-          '</small></span><span class="section-total">' +
-          count.toLocaleString() +
-          '</span></summary><div class="section-body">' +
-          (matches.length
-            ? matches
-                .map(
-                  ({ d, c }) =>
-                    '<div class="source-row"><div><strong>' +
-                    e(d.title) +
-                    "</strong><span>" +
-                    c.records.toLocaleString() +
-                    " source records · " +
-                    c.mapped +
-                    ' mapped</span></div><button data-dataset="' +
-                    e(d.key) +
-                    '" aria-label="View ' +
-                    e(d.title) +
-                    '">View →</button></div>',
-                )
-                .join("")
-            : '<p class="muted">No matching source records for this location.</p>') +
-          "</div></details>"
-        );
-      })
-      .join("") +
-    '<details class="coverage-note"><summary>What is missing?</summary><p>Electrical feeders and substations, field-level weather and livestock-feeder locations were not included in the supplied files. Records without coordinates remain available in tables.</p></details></div>'
-  );
+function datasetPicker(datasets) {
+  return '<details class="all-dataset-picker" open><summary>Browse all datasets (' + datasets.length + ')</summary><div class="all-dataset-buttons">' +
+    datasets.map(d => '<button class="quiet" data-dataset="' + e(d.key) + '" aria-pressed="' + (filters.dataset === d.key) + '">' +
+      e(d.title) + ' <small>' + Number(d.records || 0).toLocaleString() + '</small></button>').join('') + '</div></details>';
 }
+function locationSections(counts, datasets) {
+  const themes = [...new Set(datasets.map(d => d.theme || "Other data"))];
+  const captions = {
+    Projects: ["What projects are here?", "Site register"],
+    Agriculture: ["What is grown here?", "Crop production"],
+    Markets: ["Where are markets and facilities?", "FPOs, mandis & cold chains"],
+    Livestock: ["What livestock information is available?", "Livestock source records"],
+    "Source review": ["What needs source review?", "Source quality and interpretation"],
+  };
+  return '<div class="location-sections">' + themes.map(theme => {
+    const [question, caption] = captions[theme] || [theme, "Available source datasets"];
+    const sources = datasets.filter(d => (d.theme || "Other data") === theme);
+    const total = sources.reduce((n,d) => n + Number(counts.find(c=>c.dataset_key===d.key)?.records || 0), 0);
+    return '<details class="location-section" open><summary><span><strong>' + e(question) + '</strong><small>' + e(caption) +
+      '</small></span><span class="section-total">' + total.toLocaleString() + '</span></summary><div class="section-body">' +
+      sources.map(d => {
+        const c = counts.find(c=>c.dataset_key===d.key);
+        const n = Number(c?.records || 0), mapped = Number(c?.mapped || 0);
+        return '<div class="source-row"><div><strong>' + e(d.title) + '</strong><span>' + n.toLocaleString() +
+          ' matching · ' + Number(d.records || 0).toLocaleString() + ' in source</span><span>' +
+          (mapped ? mapped.toLocaleString() + ' map locations' : Number(d.mapped_records) ? 'No map locations match these filters' : 'Available in tables · coordinates not supplied') +
+          '</span>' + (!n ? '<span>No matches for current filters; open data to review source coverage.</span>' : '') +
+          '</div><button data-dataset="' + e(d.key) + '" aria-label="View ' + e(d.title) + '">View data</button></div>';
+      }).join('') + '</div></details>';
+  }).join('') + (!datasets.length ? empty('No datasets were returned by the backend. Check the source import.') : '') +
+    '<details class="coverage-note"><summary>Source coverage and missing data</summary>' +
+    '<p>Every imported dataset is listed, including records without coordinates. National estimates are not district statistics. Datasets absent from the backend need to be imported before they can appear. No locations or measurements are invented.</p></details></div>';
+}
+// Reveal existing data screens without changing the portal shell or branding.
+for (const view of ["explore", "district", "catalogue"]) {
+  const tab = document.querySelector('#tabs [data-view="' + view + '"]');
+  if (tab) tab.hidden = false;
+}
+const allDataStyle = document.createElement('style');
+allDataStyle.textContent = `
+#tabs{overflow-x:auto}#tabs [hidden]{display:none!important}
+#map-legend{max-height:240px;overflow:auto;min-width:220px}
+#layer-control{max-width:min(360px,calc(100% - 36px))}
+.dataset-layer-row{display:flex;gap:10px;align-items:center;padding:9px 0;border-top:1px solid var(--border,#dce5df)}
+.dataset-layer-row>div{flex:1;min-width:0}.dataset-layer-row label{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
+.dataset-layer-row strong,.dataset-layer-row label{font-size:12px;font-weight:500}.dataset-layer-row small{display:block;font-size:11px;color:var(--muted,#667970);margin-top:4px;line-height:1.5}
+.dataset-layer-row button{font-size:11px;white-space:nowrap;padding:5px 8px}
+.all-dataset-picker{margin:18px 0}.all-dataset-picker summary{font-size:14px;font-weight:600;cursor:pointer}
+.all-dataset-buttons{display:flex;gap:7px;flex-wrap:wrap;margin-top:12px}.all-dataset-buttons button{font-size:12px;text-align:left}
+.all-dataset-buttons button[aria-pressed=true]{border-color:var(--green,#17764f);box-shadow:inset 0 -2px var(--green,#17764f)}
+.all-dataset-buttons small{margin-left:5px}.source-row>div{min-width:0;flex:1}.source-row strong{max-width:none;overflow-wrap:anywhere}.source-row button{flex-shrink:0}.source-row span{line-height:1.6}
+`;
+document.head.append(allDataStyle);
 
 // Only map controls/styles are added; application records still use the existing API.
 const indiaMapStyle=document.createElement('style');indiaMapStyle.textContent='.india-reference-label{background:#ffffffc9;color:#3e5d42;border:0;border-radius:2px;box-shadow:none;font:10px Arial,sans-serif;padding:2px 5px;white-space:nowrap;pointer-events:none}.india-reference-label:before{display:none}#map-toolbar{min-width:0;max-width:calc(100% - 36px);flex-wrap:wrap;gap:9px}#map-toolbar button{white-space:nowrap}';document.head.append(indiaMapStyle);
@@ -1106,3 +1125,4 @@ function mapControl(id,text){let button=$(id);if(!button){button=document.create
 mapControl('map-india','India view').onclick=fitIndiaReference;
 mapControl('map-basemap','Satellite').onclick=()=>{indiaSatelliteVisible=!indiaSatelliteVisible;if(indiaSatelliteVisible){tiles.addTo(map);indiaReferenceLayer?.setStyle({fillOpacity:.08});$('map-basemap').textContent='Boundary map';}else{map.removeLayer(tiles);indiaReferenceLayer?.setStyle({fillOpacity:1});$('map-basemap').textContent='Satellite';}};
 fetchIndiaReference();
+

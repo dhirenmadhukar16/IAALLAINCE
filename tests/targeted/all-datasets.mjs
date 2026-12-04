@@ -1,0 +1,37 @@
+import assert from 'node:assert/strict';
+import {readFile} from 'node:fs/promises';
+import {JSDOM} from 'jsdom';
+const root=new URL('../../',import.meta.url);
+const html=await readFile(new URL('public/portal/index.html',root),'utf8');
+const code=await readFile(new URL('public/portal/dashboard.js',root),'utf8');
+const dom=new JSDOM(html,{url:'https://example.test/portal/',runScripts:'outside-only',pretendToBeVisual:true});
+const w=dom.window,d=w.document,events={};let featureFailure=false,summaryFailure=false,emptyArea=false;
+const datasets=['agrivoltaics','fpo','cold-chain','food-grains','egg-production','irrigation-typology','mandis','new-source'].map((key,i)=>({key,title:'Source '+key,theme:['Projects','Markets','Markets','Agriculture','Livestock','Source review','Markets','New theme'][i],records:3,mapped_records:i<2?3:0,fields:['measurement','source_note'],note:'Source note',filename:key+'.csv'}));
+const calls=[];
+const mockApi=async(path,params={})=>{calls.push({path,params:{...params}});await new Promise(r=>setTimeout(r,0));
+ if(path==='summary'){if(summaryFailure)throw Error('Summary offline');return{datasets,counts:datasets.filter(x=>!params.dataset||x.key===params.dataset).map(x=>({dataset_key:x.key,records:emptyArea?0:3,mapped:emptyArea?0:x.mapped_records})),total:emptyArea?0:24,mapped:6,facets:{states:['Area A'],districts:['District A'],years:['2020'],crops:[],seasons:[],units:[]},reviewStatus:'Imported sources'};}
+ if(path==='features'){if(featureFailure)throw Error('Map unavailable');return{features:[]};}
+ if(path==='records')return{items:emptyArea?[]:[{id:'id1',name:'Backend record '+params.dataset,dataset_title:'Source',raw:{measurement:'123.45',source_note:'Preserved original column'},source_row:2,latitude:null}],total:emptyArea?0:1,offset:0,limit:50};
+ if(path.startsWith('records/'))return{id:'id1',name:'Full backend record',raw:{measurement:'123.45',source_note:'Preserved original column'},quality_notes:[],latitude:null};
+ if(path==='nearby')return{items:[],radiusKm:50,method:'Distance only for coordinates',unavailable:[]};
+ throw Error(path);
+};
+const map={setView(){return this},createPane(){},getPane(){return{style:{}}},on(name,fn){events[name]=fn;return this},invalidateSize(){},getZoom(){return 5},flyTo(){},removeLayer(){},fitBounds(){},attributionControl:{addAttribution(){}}};
+const layer=()=>({addTo(){return this},clearLayers(){},on(){return this},bindTooltip(){return this},options:{}});
+w.L={map:()=>map,tileLayer:layer,layerGroup:layer,circleMarker:layer,marker:layer,divIcon:()=>({}),DomEvent:{stopPropagation(){}},latLngBounds:()=>({})};
+w.ResizeObserver=class{observe(){}};w.fetch=async()=>{throw Error('Boundary provider unavailable in isolated test')};
+w.HTMLDialogElement.prototype.showModal=function(){this.open=true};w.HTMLDialogElement.prototype.close=function(){this.open=false};
+w.__api=mockApi;w.eval(code.replace(/^import[^\n]+\n/,`const api=globalThis.__api; const e=x=>String(x??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])); const label=x=>x; const value=x=>x??'Not supplied';\n`));
+const wait=async f=>{for(let i=0;i<100;i++){if(f())return;await new Promise(r=>setTimeout(r,10))}throw Error('Timed out')};
+const click=s=>{const x=d.querySelector(s);assert.ok(x,s);x.click()};
+const checks=[];
+await wait(()=>d.querySelectorAll('.source-row').length===8);
+assert.equal(d.querySelectorAll('.dataset-layer-row').length,8);assert.equal(d.querySelectorAll('#map-legend [data-layer]').length,2);checks.push('All eight backend datasets listed; only two geocoded datasets have map toggles');
+assert.ok([...d.querySelectorAll('.location-section')].every(x=>x.open));assert.match(d.getElementById('content').textContent,/New theme/);checks.push('All groups expanded; unknown backend themes included automatically');
+for(const v of ['explore','district','catalogue'])assert.equal(d.querySelector(`[data-view="${v}"]`).hidden,false);checks.push('Existing explorer, location profile and catalogue tabs visible');
+for(const source of datasets){click(`#content [data-dataset="${source.key}"]`);await wait(()=>d.querySelector('td')?.textContent!==undefined&&d.getElementById('content').textContent.includes('123.45'));assert.equal(calls.filter(x=>x.path==='records').at(-1).params.dataset,source.key);click('[data-view="home"]');await wait(()=>d.querySelectorAll('.source-row').length===8)}checks.push('Every dataset opens API records and all original columns');
+emptyArea=true;click('#content [data-dataset="food-grains"]');await wait(()=>d.querySelector('[data-action="dataset-all-coverage"]'));emptyArea=false;click('[data-action="dataset-all-coverage"]');await wait(()=>d.querySelector('td'));const latest=calls.filter(x=>x.path==='records').at(-1).params;assert.equal(latest.dataset,'food-grains');assert.equal(latest.state,'');assert.equal(latest.year,'');checks.push('Zero-match category remains accessible with explicit source-coverage recovery');
+featureFailure=true;click('#refresh');await wait(()=>d.getElementById('notice').textContent.includes('Map markers'));assert.match(d.getElementById('content').textContent,/123.45/);checks.push('Marker API failure does not hide available backend records');featureFailure=false;
+click('[data-view="home"]');await wait(()=>d.querySelectorAll('.source-row').length===8);await events.click({latlng:{wrap:()=>({lat:20,lng:78})}});assert.equal(d.querySelectorAll('.source-row').length,8);assert.match(d.getElementById('content').textContent,/not distance/);checks.push('Map click retains all category access without claiming unmapped records are nearby');
+summaryFailure=true;click('#refresh');await wait(()=>d.getElementById('content').textContent.includes('Unable to load records'));assert.ok(!d.getElementById('content').textContent.includes('123.45'));checks.push('Backend failure shows an error with no dummy-data fallback');
+console.log(JSON.stringify({passed:checks.length,checks},null,2));dom.window.close();
